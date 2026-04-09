@@ -19,6 +19,16 @@ Release date: TBA
 
   References pylint-dev/pylint#872
 
+* Fix zero-argument ``super()`` inference so the implicit second argument is
+  taken from the ``context.boundnode`` supplied by the caller rather than the
+  lexical wrapping class. Methods that are looked up through a subclass
+  (e.g. ``Grandchild().m()`` where ``m`` lives on ``Child``) now resolve
+  ``super()`` against the actual subclass, so ``typing.Self`` and
+  ``return cls()`` return types infer to that subclass.
+
+  Closes pylint-dev/pylint#10807
+  Closes #2852
+
 
 What's New in astroid 4.1.2?
 ============================

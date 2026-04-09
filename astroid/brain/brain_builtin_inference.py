@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from astroid import arguments, helpers, nodes, objects, util
+from astroid import arguments, bases, helpers, nodes, objects, util
 from astroid.builder import AstroidBuilder
 from astroid.context import InferenceContext
 from astroid.exceptions import (
@@ -442,6 +442,24 @@ def infer_dict(node: nodes.Call, context: InferenceContext | None = None) -> nod
     return value
 
 
+def _is_subclass_of(
+    candidate: nodes.ClassDef, ancestor: nodes.ClassDef
+) -> bool:
+    """Return True if *candidate* is *ancestor* or one of its subclasses.
+
+    Used to validate that a ``context.boundnode`` supplied by the caller is a
+    legitimate target for a zero-argument ``super()`` lookup in *ancestor*'s
+    lexical scope. Falls back to ``False`` on inference or MRO errors rather
+    than propagating them, since this is an optional refinement.
+    """
+    if candidate is ancestor:
+        return True
+    try:
+        return ancestor in candidate.mro()
+    except (MroError, InferenceError):
+        return False
+
+
 def infer_super(
     node: nodes.Call, context: InferenceContext | None = None
 ) -> objects.Super:
@@ -473,12 +491,38 @@ def infer_super(
     assert cls is not None
     if not node.args:
         mro_pointer = cls
-        # In we are in a classmethod, the interpreter will fill
-        # automatically the class as the second argument, not an instance.
+        # The second argument to super() is whichever value the interpreter
+        # would pass as the implicit first parameter of the enclosing method
+        # (the instance for a regular method, the class for a classmethod).
+        # When the method is reached after being looked up through a
+        # subclass (e.g. ``Sub.method()`` where ``method`` is defined on a
+        # base), the caller binds that subclass as ``context.boundnode``.
+        # Honour it so that ``typing.Self`` (and plain ``return cls()``)
+        # return types resolve to the actual subclass rather than to the
+        # lexical wrapping class.
+        boundnode = context.boundnode if context is not None else None
         if scope.type == "classmethod":
-            mro_type = cls
+            if isinstance(boundnode, nodes.ClassDef) and _is_subclass_of(
+                boundnode, cls
+            ):
+                mro_type = boundnode
+            elif isinstance(boundnode, bases.Instance) and _is_subclass_of(
+                boundnode._proxied, cls
+            ):
+                mro_type = boundnode._proxied
+            else:
+                mro_type = cls
         else:
-            mro_type = cls.instantiate_class()
+            if isinstance(boundnode, bases.Instance) and _is_subclass_of(
+                boundnode._proxied, cls
+            ):
+                mro_type = boundnode
+            elif isinstance(boundnode, nodes.ClassDef) and _is_subclass_of(
+                boundnode, cls
+            ):
+                mro_type = boundnode.instantiate_class()
+            else:
+                mro_type = cls.instantiate_class()
     else:
         try:
             mro_pointer = next(node.args[0].infer(context=context))

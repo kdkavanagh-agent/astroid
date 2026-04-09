@@ -520,6 +520,65 @@ class SuperTests(unittest.TestCase):
         self.assertIsInstance(inferred, bases.Instance)
         self.assertEqual(inferred._proxied.name, "Child")
 
+    def test_super_method_subclass_return_type(self) -> None:
+        """super() in a method reached via a subclass lookup infers the subclass.
+
+        Regression test for: https://github.com/pylint-dev/pylint/issues/10807
+        When ``Grandchild().method()`` calls ``Child.method`` (because
+        ``Grandchild`` does not override it), the ``super()`` inside
+        ``Child.method`` must resolve against ``Grandchild``, not ``Child``,
+        so that ``typing.Self`` / ``return self`` return types infer to
+        ``Grandchild``.
+        """
+        node = builder.extract_node("""
+        from typing import Self
+
+        class Parent:
+            def method(self) -> Self:
+                return self
+
+        class Child(Parent):
+            def method(self) -> Self:
+                return super().method()
+
+        class Grandchild(Child):
+            def extra(self) -> "Grandchild":
+                return self
+
+        Grandchild().method().extra() #@
+        """)
+        inferred = next(node.infer())
+        self.assertIsInstance(inferred, bases.Instance)
+        self.assertEqual(inferred._proxied.name, "Grandchild")
+
+    def test_super_classmethod_subclass_return_type(self) -> None:
+        """super() in a classmethod reached via a subclass lookup infers the subclass.
+
+        Regression test for: https://github.com/pylint-dev/pylint/issues/10807
+        and https://github.com/pylint-dev/astroid/issues/2852
+        """
+        node = builder.extract_node("""
+        from typing import Self
+
+        class C:
+            @classmethod
+            def from_nothing(cls) -> Self:
+                return cls()
+
+        class D(C):
+            @classmethod
+            def from_nothing(cls) -> Self:
+                return super().from_nothing()
+
+        class E(D):
+            clsattr = 1
+
+        E.from_nothing() #@
+        """)
+        inferred = next(node.infer())
+        self.assertIsInstance(inferred, bases.Instance)
+        self.assertEqual(inferred._proxied.name, "E")
+
     def test_super_invalid_types(self) -> None:
         node = builder.extract_node("""
         import collections
